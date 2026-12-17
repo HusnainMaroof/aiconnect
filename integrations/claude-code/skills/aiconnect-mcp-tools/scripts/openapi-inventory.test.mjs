@@ -71,22 +71,27 @@ test('an operation\'s parameter replaces the path\'s parameter of the same name 
   assert.equal(parameters.listBooks, 'fields (query, required), fields (header)');
 });
 
-test('a reference the script cannot follow shows as itself and is named on stderr', async () => {
+test('a reference the script cannot follow, or that reaches no parameter, shows as itself and on stderr', async () => {
   const { parameters, stderr } = await inventoryOf({
-    components: { parameters: { Loop: { $ref: '#/components/parameters/Back' }, Back: { $ref: '#/components/parameters/Loop' } } },
+    components: {
+      parameters: { Loop: { $ref: '#/components/parameters/Back' }, Back: { $ref: '#/components/parameters/Loop' } },
+      schemas: { Book: { type: 'object', properties: { title: { type: 'string' } } } },
+    },
     paths: { '/authors': { get: {
       operationId: 'listAuthors',
       parameters: [
         { $ref: 'other.json#/Page' },
         { $ref: '#/components/parameters/Missing' },
         { $ref: '#/components/parameters/Loop' },
+        { $ref: '#/components/schemas/Book' },
         { name: 'q', in: 'query' },
       ],
     } } },
   });
   assert.equal(parameters.listAuthors, '$ref other.json#/Page, $ref #/components/parameters/Missing, '
-    + '$ref #/components/parameters/Loop, q (query)');
+    + '$ref #/components/parameters/Loop, $ref #/components/schemas/Book, q (query)');
   assert.match(stderr, /other\.json#\/Page/);
   assert.match(stderr, /#\/components\/parameters\/Missing/);
   assert.match(stderr, /#\/components\/parameters\/Loop/);
+  assert.match(stderr, /#\/components\/schemas\/Book/);
 });

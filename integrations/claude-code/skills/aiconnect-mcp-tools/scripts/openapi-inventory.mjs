@@ -54,12 +54,14 @@ function resolved(spec, value) {
 }
 
 // The operation's parameters after the path's, an operation's parameter taking the place of the path's of the same
-// name and location, as OpenAPI says. A reference the script cannot follow is listed as itself and in `unread`.
+// name and location, as OpenAPI says. A reference the script cannot follow, or one that reaches something other
+// than a parameter, such as a schema, is listed as itself and in `unread`.
 function parametersOf(spec, pathItem, operation, unread) {
   const listed = [];
   for (const entry of [...(pathItem.parameters ?? []), ...(operation.parameters ?? [])]) {
     const parameter = resolved(spec, entry);
-    if (parameter === null && typeof entry?.$ref === 'string') {
+    const named = typeof parameter?.name === 'string' && typeof parameter?.in === 'string';
+    if (!named && typeof entry?.$ref === 'string') {
       unread.push(entry.$ref);
       listed.push({ key: null, text: `$ref ${entry.$ref}` });
       continue;
@@ -88,7 +90,8 @@ function inventory(spec, warnings) {
       const unread = [];
       const parameters = parametersOf(spec, pathItem, operation, unread);
       for (const ref of unread) {
-        warnings.push(`${method.toUpperCase()} ${path}: could not follow $ref ${ref}; listed as the reference`);
+        const where = `${method.toUpperCase()} ${path}`;
+        warnings.push(`${where}: could not read $ref ${ref} as a parameter; listed as the reference`);
       }
       rows.push({
         method: method.toUpperCase(),
