@@ -1,9 +1,11 @@
 // What `useAiChat` does with the conversation every chat keeps for the rest of the tab's visit
 // (savedConversation.ts): the key, read once as the chat starts; taking back what an earlier page kept once an AI
 // answers the page; keeping the conversation each time an answer ends, at once each time a running answer writes into
-// it (runRecord.ts), and as the page goes; and forgetting it when the page loses the AI it had. An answer that runs as
-// the page goes, or as the chat leaves it, is kept as stopped with the calls and results it saved, so the next page's
-// model reads what the tools did.
+// it (runRecord.ts), and as the page goes; and forgetting it when the page loses the AI it had. The AI that answers the
+// page is the one `useAiChat` asks (answeringState): the wallet or a web account, or, with neither, TensorPass's free
+// answers, whose page stays `noWallet` while they answer and keeps their conversation like any other. An answer that
+// runs as the page goes, or as the chat leaves it, is kept as stopped with the calls and results it saved, so the next
+// page's model reads what the tools did.
 //
 // A page forgets the conversation only once it was connected during this visit and then lost the connection, as when
 // the visitor signs out of a web account or disconnects the site in the wallet. A page that has not connected yet keeps
@@ -15,8 +17,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
-import { createChatGuard } from '@tensorpass/aiconnect';
-import type { AiConnect, ChatGuard, ChatMessage, ConnectionState, GuardPolicy } from '@tensorpass/aiconnect';
+import { answeringState, createChatGuard } from '@tensorpass/aiconnect';
+import type {
+  AiConnect, ChatGuard, ChatMessage, ConnectedState, ConnectionState, GuardPolicy,
+} from '@tensorpass/aiconnect';
 import {
   belongsTo, claimConversation, conversationKey, forgetSaved, keptConversation, readConversation, writeConversation,
 } from './savedConversation.ts';
@@ -25,7 +29,8 @@ import type { RunningAnswer } from './chatRun.ts';
 import type { ChatTurn } from './useAiChat.ts';
 
 // The states of a page that lost the AI it had: no wallet and no web account, or a wallet that does not connect the
-// site. They forget the conversation only after the page was connected.
+// site. They forget the conversation only after the page was connected, and never while the free answers answer the
+// page, as each count they send back after an answer tells it again.
 const LOST = new Set<ConnectionState['status']>(['noWallet', 'disconnected']);
 
 // What keeping a conversation reads from the hook and writes back into it.
@@ -101,8 +106,8 @@ function putBack(saved: SavedConversation, kept: KeptChat): void {
 // kept as a stop would leave it. A page no AI answers keeps nothing, so a conversation forgotten as the visitor
 // disconnected is not written back as the page goes.
 function save(key: string, kept: KeptChat): void {
-  const { state } = kept.client;
-  if (state.status !== 'connected') {
+  const state = answeringState(kept.client.state);
+  if (!state) {
     return;
   }
   const open = readConversation(key)?.open ?? false;
@@ -117,7 +122,7 @@ function save(key: string, kept: KeptChat): void {
 
 // Takes back what an earlier page kept under `key`, when the account that answers this page answered it. A
 // conversation of another account is forgotten, since its questions and its tools' results belong to that account.
-function takeBack(key: string, state: Extract<ConnectionState, { status: 'connected' }>, kept: KeptChat): boolean {
+function takeBack(key: string, state: ConnectedState, kept: KeptChat): boolean {
   const saved = readConversation(key, undefined, kept.resumes);
   if (!saved) {
     return false;
@@ -144,10 +149,11 @@ function useTakeBack(key: string | null, client: AiConnect, latest: RefObject<Ke
     }
     let live = true;
     const follow = (state: ConnectionState) => {
-      if (state.status === 'connected' && !connectedRef.current) {
+      const answering = answeringState(state);
+      if (answering && !connectedRef.current) {
         connectedRef.current = true;
-        setRestored(takeBack(key, state, latest.current));
-      } else if (connectedRef.current && LOST.has(state.status)) {
+        setRestored(takeBack(key, answering, latest.current));
+      } else if (connectedRef.current && !answering && LOST.has(state.status)) {
         forgetSaved(key);
       }
     };

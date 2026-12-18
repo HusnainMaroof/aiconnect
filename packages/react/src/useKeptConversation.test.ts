@@ -247,6 +247,82 @@ for (const status of ['noWallet', 'disconnected'] as const) {
   });
 }
 
+// A page of a site with a site key that no wallet or account answers, answered by TensorPass's free answers: the
+// client stays `noWallet` with the free session (answeringState). `tell` gives the page the client's next state, as
+// the count the gateway sends back after an answer does.
+function freePage(...answers: string[]) {
+  const { session, requests } = bookSession(...answers);
+  connect(session);
+  const context = cells.context as { client: AiConnect & { state: ConnectionState }; state: ConnectionState };
+  const { client } = context;
+  let follow: (state: ConnectionState) => void = () => undefined;
+  const free = (left: number | null): ConnectionState => ({ status: 'noWallet', free: { session, left } });
+  client.state = context.state = free(null);
+  Object.assign(client, { settledState: async () => client.state, subscribe: (listener: typeof follow) => {
+    follow = listener;
+    return () => undefined;
+  } });
+  return { requests, free, tell: (state: ConnectionState) => follow(client.state = context.state = state) };
+}
+
+// What an earlier page kept of a conversation the free answers answered.
+const keptFree = JSON.stringify({ ...JSON.parse(keptShop) as object, account: 'tensorpass' });
+
+test('a question the free answers answered is kept for the next page, under their account', async (t) => {
+  const tab = openTab(t);
+  freePage('Try Piranesi.');
+  const chat = useRenderedChat(options);
+  await settle();
+  await chat.send('Which book next?');
+  useRenderedChat(options);
+  await settle();
+  const kept = JSON.parse(tab.get(SHOP)!) as { account: string; turns: ChatTurn[] };
+  assert.equal(kept.account, 'tensorpass');
+  assert.deepEqual(kept.turns.map(({ question }) => question), ['Which book next?']);
+});
+
+test('the next page the free answers answer takes back the conversation they answered', async (t) => {
+  const tab = openTab(t);
+  tab.set(SHOP, keptFree);
+  const { requests } = freePage('Circe.');
+  useRenderedChat(options);
+  await settle();
+  const chat = useRenderedChat(options);
+  await settle();
+  assert.equal(cells.values[restoredCell], true);
+  assert.deepEqual((cells.values[turnsCell] as ChatTurn[]).map(({ question }) => question), ['Which book?']);
+  await chat.send('And another one?');
+  assert.deepEqual(requests[0].messages.filter(({ role }) => role === 'user').map(({ content }) => content),
+    ['Which book?', 'And another one?']);
+});
+
+test('the count the free answers send back after an answer forgets nothing', async (t) => {
+  const tab = openTab(t);
+  tab.set(SHOP, keptFree);
+  const { free, tell } = freePage();
+  useRenderedChat(options);
+  await settle();
+  useRenderedChat(options);
+  await settle();
+  assert.equal(cells.values[restoredCell], true);
+  tell(free(4));
+  tell(free(3));
+  assert.equal(tab.get(SHOP), keptFree);
+});
+
+test('a page the free answers answered forgets a conversation another account answered', async (t) => {
+  const tab = openTab(t);
+  tab.set(SHOP, JSON.stringify({ ...JSON.parse(keptShop) as object, account: 'openrouter' }));
+  freePage();
+  useRenderedChat(options);
+  await settle();
+  useRenderedChat(options);
+  await settle();
+  assert.equal(tab.size, 0);
+  assert.deepEqual(cells.values[turnsCell], []);
+  assert.equal(cells.values[restoredCell], false);
+});
+
 test('a chat keeps its conversation under the key it started with when its instructions change', async (t) => {
   const tab = openTab(t);
   const { session } = bookSession('Try Piranesi.');
