@@ -194,6 +194,21 @@ test('a schema left out or null is still read as none, and a well formed one is 
   });
 });
 
+test('a tuple keeps its items as a list of schemas, and an entry that is not an object is refused', () => {
+  const tuple = (...items: unknown[]) => withProperty({ type: 'ARRAY', items });
+  const properties = {
+    query: { type: 'string' }, a: { type: 'array', items: [{ type: 'string' }, { type: 'number' }] },
+  };
+  const sent = tuple({ type: 'STRING' }, { type: 'NUMBER' });
+  assert.deepEqual(toolRead(sent).request.tools?.[0].inputSchema, { type: 'object', properties });
+  assert.deepEqual(answerRead(sent).request.options?.responseFormat,
+    { type: 'json', schema: { type: 'object', properties } });
+  assert.throws(() => toolRead(tuple({ type: 'STRING' }, null)), {
+    status: 400,
+    message: 'The field tools.functionDeclarations.parameters.properties.a.items.1 of the request is not an object',
+  });
+});
+
 test('a cache stored by Google is refused, since the model would answer without its contents', () => {
   const cached = { contents: QUESTION, cachedContent: 'cachedContents/abc' };
   assert.throws(() => geminiContents.read(cached, URL_GENERATE), {

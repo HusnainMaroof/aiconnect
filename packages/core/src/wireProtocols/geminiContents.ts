@@ -161,7 +161,9 @@ function jsonSchemaOf(schema: JsonSchema): JsonSchema {
     converted.properties = Object.fromEntries(properties.map(([name, value]) => [name, jsonSchemaOf(value)]));
   }
   if (schema.items) {
-    converted.items = jsonSchemaOf(schema.items as JsonSchema);
+    converted.items = Array.isArray(schema.items)
+      ? schema.items.map((item) => jsonSchemaOf(item as JsonSchema))
+      : jsonSchemaOf(schema.items as JsonSchema);
   }
   if (Array.isArray(schema.anyOf)) {
     converted.anyOf = (schema.anyOf as JsonSchema[]).map(jsonSchemaOf);
@@ -190,7 +192,9 @@ function checkedSchema(schema: unknown, field: string): JsonSchema {
       checkedSchema(property, `${field}.properties.${name}`);
     }
   }
-  if (items) {
+  if (Array.isArray(items)) {
+    items.forEach((item, index) => checkedSchema(item, `${field}.items.${index}`));
+  } else if (items) {
     checkedSchema(items, `${field}.items`);
   }
   if (Array.isArray(anyOf)) {
