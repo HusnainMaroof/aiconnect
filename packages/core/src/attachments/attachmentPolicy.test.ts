@@ -45,6 +45,8 @@ test('a site\'s type takes a file of that type whatever its parameters, as a cha
   }
   assert.equal(acceptsType('text/plain;charset=utf-8', { accept: ['text/*'] }), true);
   assert.equal(acceptsType('text/csv;charset=utf-8', { accept }), false);
+  assert.deepEqual(checkAttachment({ name: 'app.log', type: 'text/plain;charset=iso-8859-1', size: 10 }, { accept }, 0),
+    { ok: false, refusal: 'type' });
 });
 
 test('a site\'s type and a file\'s type match in any case, as media types do', () => {
@@ -54,6 +56,14 @@ test('a site\'s type and a file\'s type match in any case, as media types do', (
   assert.equal(acceptsType('image/png', { accept: ['Image/*'] }), true);
   assert.equal(acceptsType('image/png', { accept: [' image/png '] }), true);
   assert.equal(acceptsType('image/png', { accept: ['image/jpeg'] }), false);
+});
+
+test('a file typed in capitals has the kind and the accepted type of its lower case type', () => {
+  assert.deepEqual(checkAttachment({ name: 'cover', type: 'Image/PNG', size: 10 }, { accept: ['image/png'] }, 0),
+    { ok: true, kind: 'image', mediaType: 'Image/PNG' });
+  assert.deepEqual(checkAttachment({ name: 'menu', type: 'Application/PDF', size: 10 }, {}, 0),
+    { ok: true, kind: 'pdf', mediaType: 'Application/PDF' });
+  assert.equal(acceptsType('IMAGE/PNG', { accept: ['image/*'] }), true);
 });
 
 test('a site\'s type that carries parameters of its own takes its type whatever the file\'s parameters', () => {
