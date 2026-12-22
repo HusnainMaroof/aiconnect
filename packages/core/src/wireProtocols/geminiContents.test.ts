@@ -161,7 +161,7 @@ const answerRead = (responseSchema: unknown) => geminiContents.read({
   contents: QUESTION, generationConfig: { responseMimeType: 'application/json', responseSchema },
 }, URL_GENERATE);
 
-for (const value of [null, 'string', 7, true, []]) {
+for (const value of ['string', '', 7, 0, true, false, []]) {
   test(`a property whose schema is ${JSON.stringify(value)} is refused with a 400 that names it`, () => {
     assert.throws(() => toolRead(withProperty(value)), {
       name: 'WalletRequestError', status: 400,
@@ -173,6 +173,12 @@ for (const value of [null, 'string', 7, true, []]) {
     });
   });
 }
+
+test('a property whose schema is null is read as one with no constraint, as Google takes it', () => {
+  const schema = { type: 'object', properties: { query: { type: 'string' }, a: {} } };
+  assert.deepEqual(toolRead(withProperty(null)).request.tools?.[0].inputSchema, schema);
+  assert.deepEqual(answerRead(withProperty(null)).request.options?.responseFormat, { type: 'json', schema });
+});
 
 test('a schema that is not an object is refused wherever a schema goes, at the path it holds', () => {
   const refused = (read: () => unknown, field: string) => assert.throws(read, {
@@ -187,6 +193,12 @@ test('a schema that is not an object is refused wherever a schema goes, at the p
   refused(() => toolRead({ type: 'OBJECT', properties: { tag: { anyOf: [{ type: 'STRING' }, null] } } }),
     `${parameters}.properties.tag.anyOf.1`);
   refused(() => answerRead([]), 'generationConfig.responseSchema');
+  for (const value of [0, '', false]) {
+    refused(() => toolRead(value), parameters);
+    refused(() => toolRead({ type: 'OBJECT', properties: value }), `${parameters}.properties`);
+    refused(() => toolRead(withProperty({ type: 'ARRAY', items: value })), `${parameters}.properties.a.items`);
+    refused(() => answerRead(value), 'generationConfig.responseSchema');
+  }
 });
 
 test('a schema left out or null is still read as none, and a well formed one is unchanged by the check', () => {
