@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { processorTime } from '../processorTime.testing.ts';
 import { WalletRequestError } from '../walletProvider.ts';
 import { geminiContents } from './geminiContents.ts';
 
@@ -311,6 +312,20 @@ test('an image or audio answer is refused with a 400, since the wallet answers i
   assert.deepEqual(read.messages, [{ role: 'user', content: 'Find me a book' }]);
 });
 
+test('response modalities that are not a list of texts are refused with a 400 that names the field', () => {
+  for (const responseModalities of ['TEXT', { 0: 'TEXT' }, [1], ['TEXT', null]]) {
+    const generationConfig = { responseModalities };
+    assert.throws(() => geminiContents.read({ contents: QUESTION, generationConfig }, URL_GENERATE), {
+      status: 400,
+      message: 'The field generationConfig.responseModalities of the request is not a list of texts',
+    });
+  }
+  for (const responseModalities of [null, undefined]) {
+    const generationConfig = { responseModalities };
+    assert.doesNotThrow(() => geminiContents.read({ contents: QUESTION, generationConfig }, URL_GENERATE));
+  }
+});
+
 test('an error has Google\'s shape and status, and a stream reports it as an event of the same shape', () => {
   const error = new WalletRequestError('Overloaded', 503);
   const shape = { error: { code: 503, message: 'Overloaded', status: 'UNAVAILABLE' } };
@@ -418,6 +433,38 @@ test('pieces join by their call id only, so two parallel calls of one name keep 
   assert.throws(() => read(), { status: 400, message: 'A function response answers search, which no open call made' });
 });
 
+// The second call got `call_2`, the id the app gave the first, so the first call's second piece read as the second
+// call's result, and that call's own result was refused.
+test('a call without an id takes none the app gave another call, before it or after it', () => {
+  const call = (name: string, id?: string) => ({ functionCall: { id, name, args: {} } });
+  const answer = (name: string, response: object, id?: string) => ({ functionResponse: { id, name, response } });
+  const read = (...contents: object[]) => geminiContents.read(
+    { contents: [...QUESTION, ...contents] }, URL_GENERATE,
+  ).request.messages.filter(({ role }) => role === 'tool');
+  assert.deepEqual(read(
+    { role: 'model', parts: [call('search', 'call_2'), call('stock')] },
+    { role: 'user', parts: [
+      answer('search', { title: 'Emma' }, 'call_2'), answer('search', { title: 'Persuasion' }, 'call_2'),
+      answer('stock', { count: 7 }),
+    ] },
+  ), [
+    { role: 'tool', toolCallId: 'call_2', name: 'search', content: '{"title":"Emma"}\n{"title":"Persuasion"}' },
+    { role: 'tool', toolCallId: 'call_3', name: 'stock', content: '{"count":7}' },
+  ]);
+  // The id comes later: in the same answer, then in a later one.
+  assert.deepEqual(read(
+    { role: 'model', parts: [call('stock'), call('search', 'call_1')] },
+    { role: 'user', parts: [answer('search', { title: 'Emma' }, 'call_1'), answer('stock', { count: 7 })] },
+    { role: 'model', parts: [call('stock'), call('search', 'call_2')] },
+    { role: 'user', parts: [answer('stock', { count: 3 }), answer('search', { title: 'Dune' }, 'call_2')] },
+  ), [
+    { role: 'tool', toolCallId: 'call_1', name: 'search', content: '{"title":"Emma"}' },
+    { role: 'tool', toolCallId: 'call_3', name: 'stock', content: '{"count":7}' },
+    { role: 'tool', toolCallId: 'call_5', name: 'stock', content: '{"count":3}' },
+    { role: 'tool', toolCallId: 'call_2', name: 'search', content: '{"title":"Dune"}' },
+  ]);
+});
+
 test('a file part whose type, data, name or address is not a text is refused with a 400 that names the field', () => {
   const read = (part: Record<string, unknown>) => geminiContents.read(
     { contents: [{ role: 'user', parts: [{ text: 'What is on this page?' }, part] }] }, URL_GENERATE,
@@ -465,9 +512,7 @@ test('a calling mode Gemini does not know is refused with a 400 that names it, w
 function fastestRead(contents: unknown[]): number {
   let fastest = Infinity;
   for (let run = 0; run < 5; run += 1) {
-    const started = performance.now();
-    geminiContents.read({ contents }, URL_GENERATE);
-    fastest = Math.min(fastest, performance.now() - started);
+    fastest = Math.min(fastest, processorTime(() => geminiContents.read({ contents }, URL_GENERATE)));
   }
   return fastest;
 }

@@ -23,8 +23,8 @@ import { WalletRequestError } from '../walletProvider.ts';
 import type { EventWriter } from './eventStream.ts';
 import type { WalletAnswer } from './walletAnswer.ts';
 import {
-  allowedToolUse, EMPTY_PARAMETERS, filePart, invalidField, LOGPROBS, objectList, optionalText, refuseUnlistedFields,
-  toolResultContent, unsupported, userContent,
+  allowedToolUse, EMPTY_PARAMETERS, filePart, invalidField, LOGPROBS, objectList, optionalNumber, optionalText,
+  refuseUnlistedFields, toolResultContent, unsupported, userContent,
 } from './wireProtocol.ts';
 import type { AnswerContext, RequestFields, ToolMode, ToolUse, WireProtocol, WireRequest } from './wireProtocol.ts';
 
@@ -77,6 +77,8 @@ interface Reading {
   messages: ChatMessage[];
   open: ToolCall[];
   calls: number;
+  // Every call id the app gave, which a call without one never takes.
+  given: Set<string | undefined>;
 }
 
 const FINISH_REASONS: Record<FinishReason, string> = {
@@ -253,11 +255,20 @@ function partOf(part: WirePart): ContentPart {
   throw unsupported(`the ${Object.keys(part).join(', ')} part`);
 }
 
+// The id of a call the app sent without one: its place among the conversation's calls, or the next number whose id no
+// other call was given. A call that shared an id with another took the other's result.
+function newCallId(reading: Reading): string {
+  while (reading.given.has(`call_${reading.calls}`)) {
+    reading.calls += 1;
+  }
+  return `call_${reading.calls}`;
+}
+
 function readModel(reading: Reading, parts: WirePart[]): void {
   const toolCalls: ToolCall[] = parts.filter((part) => part.functionCall).map((part) => {
     const { id, name, args } = part.functionCall!;
     reading.calls += 1;
-    return { id: id ?? `call_${reading.calls}`, name, arguments: args ?? {} };
+    return { id: id ?? newCallId(reading), name, arguments: args ?? {} };
   });
   reading.open.push(...toolCalls);
   const content = textOf(parts.filter((part) => !part.functionCall).map(partOf));
@@ -344,14 +355,16 @@ function turns(contents: WireContent[]): WireContent[] {
 
 // Thought parts hold the provider's own reasoning, which another account cannot read.
 function readMessages(body: GenerateBody): ChatMessage[] {
-  const reading: Reading = { messages: [], open: [], calls: 0 };
+  const contents = turns(objectList(body.contents, 'contents'));
+  const given = new Set(contents.flatMap(({ parts }) => (parts ?? []).map((part) => part.functionCall?.id)));
+  const reading: Reading = { messages: [], open: [], calls: 0, given };
   const system = typeof body.systemInstruction === 'string'
     ? body.systemInstruction
     : instructionsText(objectList(body.systemInstruction?.parts, 'parts').map(partOf));
   if (system) {
     reading.messages.push({ role: 'system', content: system });
   }
-  for (const content of turns(objectList(body.contents, 'contents'))) {
+  for (const content of contents) {
     const parts = objectList(content.parts, 'parts').filter((part) => !part.thought);
     if (content.role === 'model') {
       readModel(reading, parts);
@@ -406,6 +419,19 @@ function readToolUse(body: GenerateBody): ToolUse {
 // would answer in free text and the app could not tell, so it is refused; the same enum in a JSON schema is taken.
 const ANSWER_TYPES = new Set(['text/plain', 'application/json']);
 
+// The texts of a list the request holds, none when the field is missing or null. Any other value is the app's
+// mistake: a string has no find, so it would throw a TypeError, a 500 the SDKs try again, instead of the 400 that
+// names the field.
+function textList(value: unknown, field: string): string[] {
+  if (value === undefined || value === null) {
+    return [];
+  }
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+    throw invalidField(field, 'a list of texts');
+  }
+  return value;
+}
+
 // The single check of a request's fields: the generation settings the wallet cannot honour, each refused with a 400
 // where the answer would come back without what it asks, then the fields no list holds. The checks of a value come
 // first, since their message says what to ask instead.
@@ -414,11 +440,12 @@ function refuseUntakenConfig(raw: Record<string, unknown>): void {
   if (generation.responseLogprobs) {
     throw unsupported(LOGPROBS);
   }
-  if ((generation.candidateCount ?? 1) > 1) {
+  if ((optionalNumber(generation.candidateCount, 'generationConfig.candidateCount') ?? 1) > 1) {
     throw unsupported('several candidates per request');
   }
   // The wallet answers in text: an image or audio answer would come back as text, without its data.
-  const media = generation.responseModalities?.find((modality) => !TEXT_MODALITIES.has(modality));
+  const media = textList(generation.responseModalities, 'generationConfig.responseModalities')
+    .find((modality) => !TEXT_MODALITIES.has(modality));
   if (media) {
     throw unsupported(`answers in ${media.toLowerCase()}; ask for TEXT only`);
   }
